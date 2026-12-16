@@ -1,0 +1,27 @@
+# Runs truth-shield's hook tests and the catch-rate suite on every PR and push (Gate 3, project finisher).
+name: test
+
+on:
+  pull_request:
+    branches: [main, master]
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Hook unit tests
+        run: node --test hooks/truth-shield-enforcer.test.js
+      - name: Catch-rate suite (47 scenarios)
+        run: node hooks/catch-rate-test.js
