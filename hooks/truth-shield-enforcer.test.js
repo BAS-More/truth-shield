@@ -20,7 +20,8 @@ const {
   didVerifyInMessages,
   safeStringify,
   responseText,
-  didVerifyInTranscript
+  didVerifyInTranscript,
+  isCheckableClaim
 } = require('./truth-shield-enforcer.js');
 const { spawnSync } = require('child_process');
 const os = require('os');
@@ -446,6 +447,40 @@ test('WebFetch counts as verification', () => {
 test('no tool use after the prompt is not verified', () => {
   const t = writeTranscript([tUser('question')]);
   try { assert(!didVerifyInTranscript(t.file)); } finally { t.done(); }
+});
+
+console.log('\nisCheckableClaim:');
+
+test('versions, years, amounts and percentages are checkable', () => {
+  assert(isCheckableClaim('The git switch command was introduced in Git 2.23.'));
+  assert(isCheckableClaim('The rate is 11.5% from 1 July 2025.'));
+  assert(isCheckableClaim('The Hobby plan costs $5 per month.'));
+});
+
+test('a hyphenated package name next to install or package is checkable', () => {
+  assert(isCheckableClaim('Install the express-auto-validator package from npm to validate bodies.'));
+});
+
+test('a fact verb about a named thing is checkable', () => {
+  assert(isCheckableClaim('PostgreSQL uses MVCC for transaction isolation.'));
+  assert(isCheckableClaim('The useState hook returns a stateful value.'));
+});
+
+test('plans, questions back, apologies, opinions and greetings are not', () => {
+  assert(!isCheckableClaim('I will read the config file first, then run the tests.'));
+  assert(!isCheckableClaim('Could you send me the error message you are seeing?'));
+  assert(!isCheckableClaim('Sorry, I got that wrong earlier and will check the scheduler now.'));
+  assert(!isCheckableClaim('My suggestion is to start with the smaller repository.'));
+  assert(!isCheckableClaim('Thanks for the quick reply, Tuesday works for me.'));
+});
+
+test('an opener does not hide a strong signal', () => {
+  assert(isCheckableClaim('I checked, and Vite 5 dropped support for Node 16.'));
+});
+
+test('non-strings are not checkable', () => {
+  assert(!isCheckableClaim(null));
+  assert(!isCheckableClaim(42));
 });
 
 // ─── Summary ──────────────────────────────────────────────────────────

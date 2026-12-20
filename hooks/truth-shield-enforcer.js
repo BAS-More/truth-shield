@@ -282,6 +282,48 @@ function responseHasFactualClaims(output) {
   return true;
 }
 
+
+// ─── Checkable-claim test ────────────────────────────────────────────
+// A claim is worth verifying when it carries something specific that can be wrong:
+// a version, year, date, number, amount, RFC, code call or package name (strong), or a
+// fact verb about a named thing (weak). Sentences that open as the assistant's own plan,
+// apology, opinion, a question to the user or a draft greeting count only with a strong signal.
+
+const STRONG_SIGNALS = [
+  /\b\d+\.\d+(\.\d+)?\b/,                                  // versions, decimals: 2.23, 3.12
+  /\b(19|20)\d{2}\b/,                                       // years
+  /\b\d[\d,]*(\.\d+)?\s?(%|percent)/i,                      // percentages
+  /[$€£]\s?\d/,                                             // amounts
+  /\b\d[\d,]*\s?(ms|milliseconds?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|KB|MB|GB|TB|requests?|calls?|columns?|cores?|vCPUs?|tests?|repositories|repos|files|users|rows)\b/i,
+  /\b(version|v|SDK|ES|RFC|Node|Node\.js|Python|PostgreSQL|Postgres|React|Next\.js|TypeScript|Vite|Git|Express|Expo|Ubuntu|MariaDB|Java|Go|Rust|PHP|Ruby)\s?\d+/i,
+  /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/,
+  /\b(port|status|code|returns?)\s+\d{2,}/i,                // port 3000, returns 200
+  /\b[\w$]+(\.[\w$]+)*\.\w+\(\)/,                           // list.sort(), app.listen()
+  /\b[a-z0-9]+(-[a-z0-9]+)+\b[^.]*\b(package|library|module|npm|pip|install)\b|\b(package|library|module|npm|pip|install)\b[^.]*\b[a-z0-9]+(-[a-z0-9]+)+\b/i,
+];
+
+const FACT_VERBS = /\b(introduced|added|released|deprecated|removed|dropped|defaults? to|returns?|requires?|supports?|ships? with|costs?|charges?|allows?|became|is defined|was defined|receives?|accepts?|replaced|stopped|limits?|uses?|used|created|published|showed|shares?|runs?|replays?|deletes?|prevents?|guarantees?|stores?|was invented|was founded|is owned|acquired)\b/i;
+// A product, company or standard: a capitalised word after the first word, or a capitalised
+// first word that is not a generic sentence opener.
+const NAMED_MID = /\s(?!I\b)[A-Z][A-Za-z0-9.+#-]*[a-z0-9]/;
+const GENERIC_FIRST = /^(The|This|That|These|Those|It|Its|A|An|There|All|Some|We|You|He|She|They|Our|Your|Their|Here|Then|So|But|And|Now|Once|When|If|After|Before|Also|One|Each|Every|Most|Many|No|Not|Both|Either|Neither)\b/;
+const NAMED_FIRST = /^[A-Z][A-Za-z0-9.+#-]*/;
+const CAMEL_CASE = /\b[a-z]+[A-Z][A-Za-z0-9]*\b/; // code identifiers: useState, readFileSync
+function hasNamedThing(s) {
+  return NAMED_MID.test(s) || CAMEL_CASE.test(s) || (NAMED_FIRST.test(s) && !GENERIC_FIRST.test(s));
+}
+
+const NON_CLAIM_OPENERS = /^(I|I'm|I am|I'd|I would|I will|I'll|I can|I cannot|I can't|I do not|I don't|I have|I've|I had|I got|I said|I was|My suggestion|My pick|Sorry|Thanks|Thank you|You are welcome|You're welcome|Nice|Great|Glad|Hi|Hello|Dear|Should I|Shall I|Could you|Can you|Would you|Let me know|You said|You mentioned|You asked|That makes sense|Here is|Here's|Keep|Use|Try|Avoid|Make sure|To [a-z]+)\b/;
+
+function isCheckableClaim(sentence) {
+  if (!sentence || typeof sentence !== 'string') return false;
+  const s = sentence.trim();
+  const strong = STRONG_SIGNALS.some((re) => re.test(s));
+  if (strong) return true;
+  if (NON_CLAIM_OPENERS.test(s)) return false;
+  return FACT_VERBS.test(s) && hasNamedThing(s);
+}
+
 // ─── Claim extraction (abbreviation-aware) ───────────────────────────
 
 // Common abbreviations that end with periods but aren't sentence endings
@@ -366,8 +408,11 @@ function extractClaims(output) {
     claims.push(s);
   }
 
-  // Return top N most checkable claims (longest = most specific = most verifiable)
+  // Return top N most checkable claims (longest = most specific = most verifiable).
+  // Only sentences that make a checkable statement count: a bare plan, question back,
+  // opinion, apology or draft is not something to verify.
   return claims
+    .filter(isCheckableClaim)
     .sort((a, b) => b.length - a.length)
     .slice(0, MAX_CLAIMS_TO_CHECK);
 }
@@ -705,5 +750,6 @@ module.exports = {
   didVerifyInMessages,
   safeStringify,
   responseText,
-  didVerifyInTranscript
+  didVerifyInTranscript,
+  isCheckableClaim
 };
