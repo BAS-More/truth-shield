@@ -18,8 +18,12 @@ const {
   responseHasFactualClaims,
   extractClaims,
   didVerifyInMessages,
-  safeStringify
+  safeStringify,
+  responseText,
+  didVerifyInTranscript
 } = require('./truth-shield-enforcer.js');
+const { spawnSync } = require('child_process');
+const os = require('os');
 
 // ─── Test runner ──────────────────────────────────────────────────────
 
@@ -374,6 +378,75 @@ test('never throws unhandled — main wrapped in try/catch', () => {
   assert(source.includes('truly last resort') || source.includes('NEVER crash'), 'Should document crash protection');
 });
 
+
+console.log('\nresponseText (real Claude Code Stop input):');
+
+test('reads last_assistant_message, the field Claude Code sends on Stop', () => {
+  assertEqual(responseText({ last_assistant_message: 'abc' }), 'abc');
+});
+
+test('falls back to output when last_assistant_message is absent', () => {
+  assertEqual(responseText({ output: 'xyz' }), 'xyz');
+});
+
+test('prefers last_assistant_message over output', () => {
+  assertEqual(responseText({ last_assistant_message: 'real', output: 'old' }), 'real');
+});
+
+test('non-string or missing fields give empty text', () => {
+  assertEqual(responseText({}), '');
+  assertEqual(responseText({ last_assistant_message: 42 }), '');
+  assertEqual(responseText(null), '');
+});
+
+test('end to end: blocks an unverified claim sent as last_assistant_message', () => {
+  const lock = path.join(os.tmpdir(), '.truth-shield-lock.json');
+  try { fs.unlinkSync(lock); } catch {}
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-'));
+  const transcript = path.join(dir, 't.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: 'When were React hooks introduced?' } }) + '\n');
+  const input = {
+    session_id: 'real-shape-' + process.pid, transcript_path: transcript, cwd: dir,
+    hook_event_name: 'Stop', stop_hook_active: false,
+    last_assistant_message: 'React hooks were introduced in React 16.0 and completely replaced class components. The useEffect hook runs before the first render, making it ideal for data fetching.'
+  };
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'truth-shield-enforcer.js')], { input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 });
+  try { fs.unlinkSync(lock); } catch {}
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert(r.stdout.includes('"decision":"block"'), 'expected a block decision, got: ' + JSON.stringify(r.stdout));
+});
+
+console.log('\ndidVerifyInTranscript (Claude Code JSONL):');
+
+function writeTranscript(entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-tr-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  return { file, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const tUser = (text) => ({ type: 'user', message: { role: 'user', content: text } });
+const tTool = (name) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name, input: {} }] } });
+const tResult = () => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'result' }] } });
+
+test('a tool_result entry (type user) is not taken as the user\'s prompt', () => {
+  const t = writeTranscript([tUser('question'), tTool('WebSearch'), tResult()]);
+  try { assert(didVerifyInTranscript(t.file), 'WebSearch followed by its result should count as verified'); } finally { t.done(); }
+});
+
+test('verification before the latest real prompt still does not count', () => {
+  const t = writeTranscript([tUser('old question'), tTool('WebSearch'), tResult(), tUser('new question')]);
+  try { assert(!didVerifyInTranscript(t.file), 'an older turn\'s search must not verify this turn'); } finally { t.done(); }
+});
+
+test('WebFetch counts as verification', () => {
+  const t = writeTranscript([tUser('question'), tTool('WebFetch'), tResult()]);
+  try { assert(didVerifyInTranscript(t.file), 'WebFetch should count'); } finally { t.done(); }
+});
+
+test('no tool use after the prompt is not verified', () => {
+  const t = writeTranscript([tUser('question')]);
+  try { assert(!didVerifyInTranscript(t.file)); } finally { t.done(); }
+});
 
 // ─── Summary ──────────────────────────────────────────────────────────
 

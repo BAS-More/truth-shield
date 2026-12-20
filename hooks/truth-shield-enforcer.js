@@ -178,7 +178,7 @@ const VERIFICATION_PATTERNS = [
   'verify_claim', 'recall_semantic', 'recall_by_category',
   'knowledge-graph', 'context7', 'graphiti',
   // Built-in verification tools
-  'WebSearch',
+  'WebSearch', 'WebFetch',
   // Truth Shield markers in output
   'Truth Shield Report', 'truth-shield',
   '[shield:', '[VERIFIED', '[CONTRADICTED', '[UNVERIFIED', '[CONFLICTED',
@@ -204,6 +204,11 @@ function didVerifyInMessages(messages) {
   return false;
 }
 
+function isToolResultEntry(entry) {
+  const content = entry && entry.message && entry.message.content;
+  return Array.isArray(content) && content.length > 0 && content.every((c) => c && c.type === 'tool_result');
+}
+
 function didVerifyInTranscript(transcriptPath) {
   try {
     const stat = fs.statSync(transcriptPath);
@@ -219,7 +224,8 @@ function didVerifyInTranscript(transcriptPath) {
     for (let i = lines.length - 1; i >= startIdx; i--) {
       try {
         const entry = JSON.parse(lines[i]);
-        if (entry.type === 'user') { lastUserIdx = i; break; }
+        // Claude Code records tool results as type "user" entries; only a real prompt starts the turn.
+        if (entry.type === 'user' && !isToolResultEntry(entry)) { lastUserIdx = i; break; }
       } catch { /* skip malformed */ }
     }
     if (lastUserIdx < 0) return false;
@@ -557,6 +563,15 @@ async function verifyWithMultiModel(claims) {
 
 // ─── Main ─────────────────────────────────────────────────────────────
 
+// The response text to check. Claude Code sends it on Stop as last_assistant_message;
+// `output` is kept as a fallback for older callers and the catch-rate suite.
+function responseText(input) {
+  if (!input || typeof input !== 'object') return '';
+  if (typeof input.last_assistant_message === 'string') return input.last_assistant_message;
+  if (typeof input.output === 'string') return input.output;
+  return '';
+}
+
 async function main() {
   try {
     const raw = await readStdin();
@@ -572,7 +587,7 @@ async function main() {
     if (input.agent_id) { safeExit(0); return; }
 
     const sessionId = input.session_id || 'unknown';
-    const output = typeof input.output === 'string' ? input.output : '';
+    const output = responseText(input);
     const messages = input.messages;
     const transcriptPath = input.transcript_path;
 
@@ -688,5 +703,7 @@ module.exports = {
   responseHasFactualClaims,
   extractClaims,
   didVerifyInMessages,
-  safeStringify
+  safeStringify,
+  responseText,
+  didVerifyInTranscript
 };
