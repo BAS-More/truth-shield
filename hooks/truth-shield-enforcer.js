@@ -209,6 +209,15 @@ function isToolResultEntry(entry) {
   return Array.isArray(content) && content.length > 0 && content.every((c) => c && c.type === 'tool_result');
 }
 
+// Checking against the user's own code or files counts too (FD-16, Avi 20 Dec 2026):
+// a real tool call that runs a command, reads a file or searches files. Matched on the
+// tool_use record's name, never on words in text.
+const LOCAL_EVIDENCE_TOOLS = new Set(['Bash', 'PowerShell', 'Read', 'Grep', 'Glob']);
+function usedLocalEvidenceTool(entry) {
+  const content = entry && entry.message && entry.message.content;
+  return Array.isArray(content) && content.some((c) => c && c.type === 'tool_use' && LOCAL_EVIDENCE_TOOLS.has(c.name));
+}
+
 function didVerifyInTranscript(transcriptPath) {
   try {
     const stat = fs.statSync(transcriptPath);
@@ -235,6 +244,7 @@ function didVerifyInTranscript(transcriptPath) {
       let entry;
       try { entry = JSON.parse(lines[i]); } catch { continue; }
       if (entry.type === 'user' || isToolResultEntry(entry)) continue;
+      if (usedLocalEvidenceTool(entry)) return true;
       if (VERIFICATION_PATTERNS.some(p => lines[i].includes(p))) return true;
     }
     return false;
@@ -319,13 +329,33 @@ function hasNamedThing(s) {
 
 const NON_CLAIM_OPENERS = /^(I|I'm|I am|I'd|I would|I will|I'll|I can|I cannot|I can't|I do not|I don't|I have|I've|I had|I got|I said|I was|My suggestion|My pick|Sorry|Thanks|Thank you|You are welcome|You're welcome|Nice|Great|Glad|Hi|Hello|Dear|Should I|Shall I|Could you|Can you|Would you|Let me know|You said|You mentioned|You asked|That makes sense|Here is|Here's|Keep|Use|Try|Avoid|Make sure|To [a-z]+)\b/;
 
+// "X is Y" where both sides name something: "The capital of Australia is Sydney".
+const COPULA = /\s(is|are|was|were)\s/;
+function namedOnBothSides(s) {
+  const m = s.match(COPULA);
+  if (!m) return false;
+  const before = s.slice(0, m.index);
+  const after = s.slice(m.index + m[0].length);
+  return hasNamedThing(before) && NAMED_MID.test(' ' + after);
+}
+
+function weakClaim(s) {
+  return (FACT_VERBS.test(s) && hasNamedThing(s)) || namedOnBothSides(s);
+}
+
 function isCheckableClaim(sentence) {
   if (!sentence || typeof sentence !== 'string') return false;
-  const s = sentence.trim();
+  // Markdown emphasis (**React**, _Git_) must not hide a named subject.
+  const s = sentence.replace(/(\*\*|__|\*|_)(\S[^*_]*?)\1/g, '$2').trim();
   const strong = STRONG_SIGNALS.some((re) => re.test(s));
   if (strong) return true;
-  if (NON_CLAIM_OPENERS.test(s)) return false;
-  return FACT_VERBS.test(s) && hasNamedThing(s);
+  if (NON_CLAIM_OPENERS.test(s)) {
+    // "I've confirmed that React uses ..." : judge the payload after "that" or a colon,
+    // when it starts with a capitalised name.
+    const payload = s.match(/(?:\bthat|:)\s+([A-Z].{15,})$/);
+    return payload ? weakClaim(payload[1]) : false;
+  }
+  return weakClaim(s);
 }
 
 // ─── Claim extraction (abbreviation-aware) ───────────────────────────

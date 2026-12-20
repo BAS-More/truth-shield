@@ -446,8 +446,21 @@ test('WebFetch counts as verification', () => {
 
 test('text inside a tool result does not count as verification', () => {
   const tResultText = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: text }] } });
-  const t = writeTranscript([tUser('question'), tTool('Bash'), tResultText('TODO: use WebSearch later; no sources checked yet.')]);
+  const t = writeTranscript([tUser('question'), tTool('Edit'), tResultText('TODO: use WebSearch later; no sources checked yet.')]);
   try { assert(!didVerifyInTranscript(t.file), 'a tool result that mentions WebSearch is not a WebSearch'); } finally { t.done(); }
+});
+
+test('running a command, reading or searching files counts as verification (FD-16)', () => {
+  for (const name of ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob']) {
+    const t = writeTranscript([tUser('question'), tTool(name), tResult()]);
+    try { assert(didVerifyInTranscript(t.file), name + ' should count'); } finally { t.done(); }
+  }
+});
+
+test('the word "Read" in the assistant\'s text is not a Read tool call', () => {
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t = writeTranscript([tUser('question'), tText('Read the log first, then Grep for errors and Bash it.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'plain text naming a tool is not a tool call'); } finally { t.done(); }
 });
 
 test('no tool use after the prompt is not verified', () => {
@@ -482,6 +495,22 @@ test('plans, questions back, apologies, opinions and greetings are not', () => {
 
 test('an opener does not hide a strong signal', () => {
   assert(isCheckableClaim('I checked, and Vite 5 dropped support for Node 16.'));
+});
+
+test('a first-person confirmation keeps its factual payload', () => {
+  assert(isCheckableClaim("I've confirmed that React uses a real DOM rather than a virtual DOM for every render."));
+});
+
+test('"X is Y" with named things on both sides is checkable', () => {
+  assert(isCheckableClaim('The capital of Australia is Sydney, which is also the seat of the federal government.'));
+});
+
+test('markdown emphasis does not hide a named subject', () => {
+  assert(isCheckableClaim('**PostgreSQL** supports automatic sharding across servers without any extensions.'));
+});
+
+test('a plan that mentions "that server" stays a plan', () => {
+  assert(!isCheckableClaim('I cannot reach that server from here, because it only accepts connections from your PC.'));
 });
 
 test('non-strings are not checkable', () => {
