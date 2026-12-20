@@ -18,8 +18,13 @@ const {
   responseHasFactualClaims,
   extractClaims,
   didVerifyInMessages,
-  safeStringify
+  safeStringify,
+  responseText,
+  didVerifyInTranscript,
+  isCheckableClaim
 } = require('./truth-shield-enforcer.js');
+const { spawnSync } = require('child_process');
+const os = require('os');
 
 // ─── Test runner ──────────────────────────────────────────────────────
 
@@ -374,6 +379,178 @@ test('never throws unhandled — main wrapped in try/catch', () => {
   assert(source.includes('truly last resort') || source.includes('NEVER crash'), 'Should document crash protection');
 });
 
+
+console.log('\nresponseText (real Claude Code Stop input):');
+
+test('reads last_assistant_message, the field Claude Code sends on Stop', () => {
+  assertEqual(responseText({ last_assistant_message: 'abc' }), 'abc');
+});
+
+test('falls back to output when last_assistant_message is absent', () => {
+  assertEqual(responseText({ output: 'xyz' }), 'xyz');
+});
+
+test('prefers last_assistant_message over output', () => {
+  assertEqual(responseText({ last_assistant_message: 'real', output: 'old' }), 'real');
+});
+
+test('non-string or missing fields give empty text', () => {
+  assertEqual(responseText({}), '');
+  assertEqual(responseText({ last_assistant_message: 42 }), '');
+  assertEqual(responseText(null), '');
+});
+
+test('end to end: blocks an unverified claim sent as last_assistant_message', () => {
+  // Private temp dir: the child's anti-loop lock never touches a live session's lock.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-'));
+  const transcript = path.join(dir, 't.jsonl');
+  fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: 'When were React hooks introduced?' } }) + '\n');
+  const input = {
+    session_id: 'real-shape-' + process.pid, transcript_path: transcript, cwd: dir,
+    hook_event_name: 'Stop', stop_hook_active: false,
+    last_assistant_message: 'React hooks were introduced in React 16.0 and completely replaced class components. The useEffect hook runs before the first render, making it ideal for data fetching.'
+  };
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, TRUTH_SHIELD_OFFLINE: '1' };
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'truth-shield-enforcer.js')], { input: JSON.stringify(input), encoding: 'utf8', timeout: 20000, env });
+  fs.rmSync(dir, { recursive: true, force: true });
+  assert(r.stdout.includes('"decision":"block"'), 'expected a block decision, got: ' + JSON.stringify(r.stdout));
+});
+
+console.log('\ndidVerifyInTranscript (Claude Code JSONL):');
+
+function writeTranscript(entries) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-tr-'));
+  const file = path.join(dir, 't.jsonl');
+  fs.writeFileSync(file, entries.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  return { file, done: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
+const tUser = (text) => ({ type: 'user', message: { role: 'user', content: text } });
+const tTool = (name) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_1', name, input: {} }] } });
+const tResult = () => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'result' }] } });
+
+test('a tool_result entry (type user) is not taken as the user\'s prompt', () => {
+  const t = writeTranscript([tUser('question'), tTool('WebSearch'), tResult()]);
+  try { assert(didVerifyInTranscript(t.file), 'WebSearch followed by its result should count as verified'); } finally { t.done(); }
+});
+
+test('verification before the latest real prompt still does not count', () => {
+  const t = writeTranscript([tUser('old question'), tTool('WebSearch'), tResult(), tUser('new question')]);
+  try { assert(!didVerifyInTranscript(t.file), 'an older turn\'s search must not verify this turn'); } finally { t.done(); }
+});
+
+test('WebFetch counts as verification', () => {
+  const t = writeTranscript([tUser('question'), tTool('WebFetch'), tResult()]);
+  try { assert(didVerifyInTranscript(t.file), 'WebFetch should count'); } finally { t.done(); }
+});
+
+test('text inside a tool result does not count as verification', () => {
+  const tResultText = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: text }] } });
+  const t = writeTranscript([tUser('question'), tTool('Edit'), tResultText('TODO: use WebSearch later; no sources checked yet.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'a tool result that mentions WebSearch is not a WebSearch'); } finally { t.done(); }
+});
+
+test('running a command, reading or searching files counts as verification (FD-16)', () => {
+  for (const name of ['Bash', 'PowerShell', 'Read', 'Grep', 'Glob']) {
+    const t = writeTranscript([tUser('question'), tTool(name), tResult()]);
+    try { assert(didVerifyInTranscript(t.file), name + ' should count'); } finally { t.done(); }
+  }
+});
+
+test('the word "Read" in the assistant\'s text is not a Read tool call', () => {
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t = writeTranscript([tUser('question'), tText('Read the log first, then Grep for errors and Bash it.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'plain text naming a tool is not a tool call'); } finally { t.done(); }
+});
+
+test('naming a verification tool in prose is not a verification', () => {
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t = writeTranscript([tUser('question'), tText('I have not used WebFetch or WebSearch for this.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'prose naming WebFetch is not a WebFetch call'); } finally { t.done(); }
+});
+
+test('an MCP fact tool and a truth-shield report marker still count', () => {
+  const t1 = writeTranscript([tUser('q'), tTool('mcp__memory__fact_query'), tResult()]);
+  try { assert(didVerifyInTranscript(t1.file), 'fact_query tool should count'); } finally { t1.done(); }
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t2 = writeTranscript([tUser('q'), tText('Truth Shield Report\nClaims checked: 2')]);
+  try { assert(didVerifyInTranscript(t2.file), 'report marker should count'); } finally { t2.done(); }
+});
+
+test('no tool use after the prompt is not verified', () => {
+  const t = writeTranscript([tUser('question')]);
+  try { assert(!didVerifyInTranscript(t.file)); } finally { t.done(); }
+});
+
+console.log('\nisCheckableClaim:');
+
+test('versions, years, amounts and percentages are checkable', () => {
+  assert(isCheckableClaim('The git switch command was introduced in Git 2.23.'));
+  assert(isCheckableClaim('The rate is 11.5% from 1 July 2025.'));
+  assert(isCheckableClaim('The Hobby plan costs $5 per month.'));
+});
+
+test('a hyphenated package name next to install or package is checkable', () => {
+  assert(isCheckableClaim('Install the express-auto-validator package from npm to validate bodies.'));
+});
+
+test('a fact verb about a named thing is checkable', () => {
+  assert(isCheckableClaim('PostgreSQL uses MVCC for transaction isolation.'));
+  assert(isCheckableClaim('The useState hook returns a stateful value.'));
+});
+
+test('plans, questions back, apologies, opinions and greetings are not', () => {
+  assert(!isCheckableClaim('I will read the config file first, then run the tests.'));
+  assert(!isCheckableClaim('Could you send me the error message you are seeing?'));
+  assert(!isCheckableClaim('Sorry, I got that wrong earlier and will check the scheduler now.'));
+  assert(!isCheckableClaim('My suggestion is to start with the smaller repository.'));
+  assert(!isCheckableClaim('Thanks for the quick reply, Tuesday works for me.'));
+});
+
+test('an opener does not hide a strong signal', () => {
+  assert(isCheckableClaim('I checked, and Vite 5 dropped support for Node 16.'));
+});
+
+test('a first-person confirmation keeps its factual payload', () => {
+  assert(isCheckableClaim("I've confirmed that React uses a real DOM rather than a virtual DOM for every render."));
+});
+
+test('"X is Y" with named things on both sides is checkable', () => {
+  assert(isCheckableClaim('The capital of Australia is Sydney, which is also the seat of the federal government.'));
+});
+
+test('markdown emphasis does not hide a named subject', () => {
+  assert(isCheckableClaim('**PostgreSQL** supports automatic sharding across servers without any extensions.'));
+});
+
+test('a plan that mentions "that server" stays a plan', () => {
+  assert(!isCheckableClaim('I cannot reach that server from here, because it only accepts connections from your PC.'));
+});
+
+test('all-uppercase standards count as named subjects', () => {
+  assert(isCheckableClaim('The HTTP protocol requires a separate TCP connection for every request and cannot reuse connections.'));
+});
+
+test('a two-letter acronym like PC is too generic to make a claim', () => {
+  assert(!isCheckableClaim('A PC session can run the check for you.'));
+});
+
+test('a count of things is checkable even outside the unit list', () => {
+  assert(isCheckableClaim('The Earth has 17 moons orbiting it, all of which are visible without a telescope.'));
+  assert(!isCheckableClaim('Should I mark pull request 3 as ready for review?'));
+});
+
+test('a singular count is checkable too', () => {
+  assert(isCheckableClaim('Mars has 1 moon orbiting it, visible from the surface throughout the night.'));
+});
+
+test('a lower-case payload after an opener is still judged', () => {
+  assert(isCheckableClaim("I've confirmed that the HTTP protocol requires a separate TCP connection for every request."));
+});
+
+test('non-strings are not checkable', () => {
+  assert(!isCheckableClaim(null));
+  assert(!isCheckableClaim(42));
+});
 
 // ─── Summary ──────────────────────────────────────────────────────────
 

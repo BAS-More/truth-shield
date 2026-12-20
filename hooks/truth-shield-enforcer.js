@@ -178,7 +178,7 @@ const VERIFICATION_PATTERNS = [
   'verify_claim', 'recall_semantic', 'recall_by_category',
   'knowledge-graph', 'context7', 'graphiti',
   // Built-in verification tools
-  'WebSearch',
+  'WebSearch', 'WebFetch',
   // Truth Shield markers in output
   'Truth Shield Report', 'truth-shield',
   '[shield:', '[VERIFIED', '[CONTRADICTED', '[UNVERIFIED', '[CONFLICTED',
@@ -204,6 +204,42 @@ function didVerifyInMessages(messages) {
   return false;
 }
 
+function isToolResultEntry(entry) {
+  const content = entry && entry.message && entry.message.content;
+  return Array.isArray(content) && content.length > 0 && content.every((c) => c && c.type === 'tool_result');
+}
+
+// Checking against the user's own code or files counts too (FD-16, Avi 20 Dec 2026):
+// a real tool call that runs a command, reads a file or searches files. Matched on the
+// tool_use record's name, never on words in text.
+const LOCAL_EVIDENCE_TOOLS = new Set(['Bash', 'PowerShell', 'Read', 'Grep', 'Glob']);
+function usedLocalEvidenceTool(entry) {
+  const content = entry && entry.message && entry.message.content;
+  return Array.isArray(content) && content.some((c) => c && c.type === 'tool_use' && LOCAL_EVIDENCE_TOOLS.has(c.name));
+}
+
+// Transcript evidence is read from the record's structure, never from words in prose:
+// a tool_use whose name is a verification or local-evidence tool, a Skill call for
+// truth-shield, or a truth-shield report marker in the assistant's own text.
+const VERIFY_TOOL_NAMES = ['fact_query', 'fact_set', 'fact_invalidate', 'verify_claim', 'recall_semantic',
+  'recall_by_category', 'knowledge-graph', 'context7', 'graphiti', 'WebSearch', 'WebFetch'];
+const REPORT_MARKERS = ['Truth Shield Report', '[shield:', '[VERIFIED', '[CONTRADICTED', '[UNVERIFIED',
+  '[CONFLICTED', 'Claims checked:'];
+function entryShowsVerification(entry) {
+  const content = entry && entry.message && entry.message.content;
+  if (typeof content === 'string') return REPORT_MARKERS.some((m) => content.includes(m));
+  if (!Array.isArray(content)) return false;
+  return content.some((c) => {
+    if (!c) return false;
+    if (c.type === 'tool_use' && typeof c.name === 'string') {
+      if (LOCAL_EVIDENCE_TOOLS.has(c.name)) return true;
+      if (VERIFY_TOOL_NAMES.some((n) => c.name.includes(n))) return true;
+      return c.name === 'Skill' && safeStringify(c.input).includes('truth-shield');
+    }
+    return c.type === 'text' && typeof c.text === 'string' && REPORT_MARKERS.some((m) => c.text.includes(m));
+  });
+}
+
 function didVerifyInTranscript(transcriptPath) {
   try {
     const stat = fs.statSync(transcriptPath);
@@ -219,13 +255,18 @@ function didVerifyInTranscript(transcriptPath) {
     for (let i = lines.length - 1; i >= startIdx; i--) {
       try {
         const entry = JSON.parse(lines[i]);
-        if (entry.type === 'user') { lastUserIdx = i; break; }
+        // Claude Code records tool results as type "user" entries; only a real prompt starts the turn.
+        if (entry.type === 'user' && !isToolResultEntry(entry)) { lastUserIdx = i; break; }
       } catch { /* skip malformed */ }
     }
     if (lastUserIdx < 0) return false;
 
     for (let i = lastUserIdx + 1; i < lines.length; i++) {
-      if (VERIFICATION_PATTERNS.some(p => lines[i].includes(p))) return true;
+      // Only the assistant's own records count: a tool's output can mention any word.
+      let entry;
+      try { entry = JSON.parse(lines[i]); } catch { continue; }
+      if (entry.type === 'user' || isToolResultEntry(entry)) continue;
+      if (entryShowsVerification(entry)) return true;
     }
     return false;
   } catch {
@@ -274,6 +315,69 @@ function responseHasFactualClaims(output) {
   if (diagPhrases >= 1 && codeRefs >= 1 && text.length < 500) return false;
 
   return true;
+}
+
+
+// ─── Checkable-claim test ────────────────────────────────────────────
+// A claim is worth verifying when it carries something specific that can be wrong:
+// a version, year, date, number, amount, RFC, code call or package name (strong), or a
+// fact verb about a named thing (weak). Sentences that open as the assistant's own plan,
+// apology, opinion, a question to the user or a draft greeting count only with a strong signal.
+
+const STRONG_SIGNALS = [
+  /\b\d+\.\d+(\.\d+)?\b/,                                  // versions, decimals: 2.23, 3.12
+  /\b(19|20)\d{2}\b/,                                       // years
+  /\b\d[\d,]*(\.\d+)?\s?(%|percent)/i,                      // percentages
+  /[$€£]\s?\d/,                                             // amounts
+  /\b\d[\d,]*\s?(ms|milliseconds?|seconds?|minutes?|hours?|days?|weeks?|months?|years?|KB|MB|GB|TB|requests?|calls?|columns?|cores?|vCPUs?|tests?|repositories|repos|files|users|rows)\b/i,
+  /\b(version|v|SDK|ES|RFC|Node|Node\.js|Python|PostgreSQL|Postgres|React|Next\.js|TypeScript|Vite|Git|Express|Expo|Ubuntu|MariaDB|Java|Go|Rust|PHP|Ruby)\s?\d+/i,
+  /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/,
+  /\b(port|status|code|returns?)\s+\d{2,}/i,                // port 3000, returns 200
+  /(?<!\b(?:request|PR|issue|step|option|item|number|#)\s?)\b\d[\d,]*\s+(?!(?:of|and|the|to|in|or|for|as|at|on|is|are|was|were|by|with|from)\b)[a-z]{3,}\b/i, // 1 moon, 17 moons
+  /\b[\w$]+(\.[\w$]+)*\.\w+\(\)/,                           // list.sort(), app.listen()
+  /\b[a-z0-9]+(-[a-z0-9]+)+\b[^.]*\b(package|library|module|npm|pip|install)\b|\b(package|library|module|npm|pip|install)\b[^.]*\b[a-z0-9]+(-[a-z0-9]+)+\b/i,
+];
+
+const FACT_VERBS = /\b(introduced|added|released|deprecated|removed|dropped|defaults? to|returns?|requires?|supports?|ships? with|costs?|charges?|allows?|became|is defined|was defined|receives?|accepts?|replaced|stopped|limits?|uses?|used|created|published|showed|shares?|runs?|replays?|deletes?|prevents?|guarantees?|stores?|was invented|was founded|is owned|acquired)\b/i;
+// A product, company or standard: a capitalised word after the first word, or a capitalised
+// first word that is not a generic sentence opener.
+// React, Node.js, or an acronym of 3+ capitals (HTTP, SQL); 2-letter ones (PC, AI) are too generic.
+const NAMED_MID = /\s(?!I\b)(?:[A-Z][A-Za-z0-9.+#-]*[a-z0-9]|[A-Z]{3,}[A-Za-z0-9.+#-]*)/;
+const GENERIC_FIRST = /^(The|This|That|These|Those|It|Its|A|An|There|All|Some|We|You|He|She|They|Our|Your|Their|Here|Then|So|But|And|Now|Once|When|If|After|Before|Also|One|Each|Every|Most|Many|No|Not|Both|Either|Neither)\b/;
+const NAMED_FIRST = /^[A-Z][A-Za-z0-9.+#-]*/;
+const CAMEL_CASE = /\b[a-z]+[A-Z][A-Za-z0-9]*\b/; // code identifiers: useState, readFileSync
+function hasNamedThing(s) {
+  return NAMED_MID.test(s) || CAMEL_CASE.test(s) || (NAMED_FIRST.test(s) && !GENERIC_FIRST.test(s));
+}
+
+const NON_CLAIM_OPENERS = /^(I|I'm|I am|I'd|I would|I will|I'll|I can|I cannot|I can't|I do not|I don't|I have|I've|I had|I got|I said|I was|My suggestion|My pick|Sorry|Thanks|Thank you|You are welcome|You're welcome|Nice|Great|Glad|Hi|Hello|Dear|Should I|Shall I|Could you|Can you|Would you|Let me know|You said|You mentioned|You asked|That makes sense|Here is|Here's|Keep|Use|Try|Avoid|Make sure|To [a-z]+)\b/;
+
+// "X is Y" where both sides name something: "The capital of Australia is Sydney".
+const COPULA = /\s(is|are|was|were)\s/;
+function namedOnBothSides(s) {
+  const m = s.match(COPULA);
+  if (!m) return false;
+  const before = s.slice(0, m.index);
+  const after = s.slice(m.index + m[0].length);
+  return hasNamedThing(before) && NAMED_MID.test(' ' + after);
+}
+
+function weakClaim(s) {
+  return (FACT_VERBS.test(s) && hasNamedThing(s)) || namedOnBothSides(s);
+}
+
+function isCheckableClaim(sentence) {
+  if (!sentence || typeof sentence !== 'string') return false;
+  // Markdown emphasis (**React**, _Git_) must not hide a named subject.
+  const s = sentence.replace(/(\*\*|__|\*|_)(\S[^*_]*?)\1/g, '$2').trim();
+  const strong = STRONG_SIGNALS.some((re) => re.test(s));
+  if (strong) return true;
+  if (NON_CLAIM_OPENERS.test(s)) {
+    // "I've confirmed that React uses ..." : judge the payload after "that" or a colon.
+    const payload = s.match(/(?:\bthat|:)\s+(.{15,})$/);
+    return payload ? weakClaim(payload[1]) : false;
+  }
+  return weakClaim(s);
 }
 
 // ─── Claim extraction (abbreviation-aware) ───────────────────────────
@@ -360,8 +464,11 @@ function extractClaims(output) {
     claims.push(s);
   }
 
-  // Return top N most checkable claims (longest = most specific = most verifiable)
+  // Return top N most checkable claims (longest = most specific = most verifiable).
+  // Only sentences that make a checkable statement count: a bare plan, question back,
+  // opinion, apology or draft is not something to verify.
   return claims
+    .filter(isCheckableClaim)
     .sort((a, b) => b.length - a.length)
     .slice(0, MAX_CLAIMS_TO_CHECK);
 }
@@ -468,7 +575,12 @@ async function isMiniCheckAvailable() {
 
 // ─── Hook-level MiniCheck verification ────────────────────────────────
 
+// TRUTH_SHIELD_OFFLINE=1 (tests and the bench only) skips both external verifiers, so results
+// do not depend on whether MiniCheck or 9Router happen to be reachable. Unset in normal use.
+const OFFLINE = process.env.TRUTH_SHIELD_OFFLINE === '1';
+
 async function verifyWithMiniCheck(claims) {
+  if (OFFLINE) return { available: false, results: [] };
   // Quick availability check first
   const available = await isMiniCheckAvailable();
   if (!available) {
@@ -512,6 +624,7 @@ async function verifyWithMiniCheck(claims) {
 // ─── Hook-level multi-model cross-check ───────────────────────────────
 
 async function verifyWithMultiModel(claims) {
+  if (OFFLINE) return { available: false, results: [] };
   const claimList = claims.map((c, i) => `${i + 1}. ${c}`).join('\n');
 
   const res = await httpPost(NROUTER_URL, {
@@ -557,6 +670,15 @@ async function verifyWithMultiModel(claims) {
 
 // ─── Main ─────────────────────────────────────────────────────────────
 
+// The response text to check. Claude Code sends it on Stop as last_assistant_message;
+// `output` is kept as a fallback for older callers and the catch-rate suite.
+function responseText(input) {
+  if (!input || typeof input !== 'object') return '';
+  if (typeof input.last_assistant_message === 'string') return input.last_assistant_message;
+  if (typeof input.output === 'string') return input.output;
+  return '';
+}
+
 async function main() {
   try {
     const raw = await readStdin();
@@ -572,7 +694,7 @@ async function main() {
     if (input.agent_id) { safeExit(0); return; }
 
     const sessionId = input.session_id || 'unknown';
-    const output = typeof input.output === 'string' ? input.output : '';
+    const output = responseText(input);
     const messages = input.messages;
     const transcriptPath = input.transcript_path;
 
@@ -688,5 +810,8 @@ module.exports = {
   responseHasFactualClaims,
   extractClaims,
   didVerifyInMessages,
-  safeStringify
+  safeStringify,
+  responseText,
+  didVerifyInTranscript,
+  isCheckableClaim
 };
