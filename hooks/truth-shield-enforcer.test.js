@@ -521,6 +521,11 @@ test('a two-letter acronym like PC is too generic to make a claim', () => {
   assert(!isCheckableClaim('A PC session can run the check for you.'));
 });
 
+test('a count of things is checkable even outside the unit list', () => {
+  assert(isCheckableClaim('The Earth has 17 moons orbiting it, all of which are visible without a telescope.'));
+  assert(!isCheckableClaim('Should I mark pull request 3 as ready for review?'));
+});
+
 test('non-strings are not checkable', () => {
   assert(!isCheckableClaim(null));
   assert(!isCheckableClaim(42));

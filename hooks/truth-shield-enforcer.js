@@ -312,6 +312,7 @@ const STRONG_SIGNALS = [
   /\b(version|v|SDK|ES|RFC|Node|Node\.js|Python|PostgreSQL|Postgres|React|Next\.js|TypeScript|Vite|Git|Express|Expo|Ubuntu|MariaDB|Java|Go|Rust|PHP|Ruby)\s?\d+/i,
   /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/,
   /\b(port|status|code|returns?)\s+\d{2,}/i,                // port 3000, returns 200
+  /(?<!\b(?:request|PR|issue|step|option|item|number|#)\s?)\b\d[\d,]*\s+[a-z]{2,}s\b/i, // 17 moons, 3 regions
   /\b[\w$]+(\.[\w$]+)*\.\w+\(\)/,                           // list.sort(), app.listen()
   /\b[a-z0-9]+(-[a-z0-9]+)+\b[^.]*\b(package|library|module|npm|pip|install)\b|\b(package|library|module|npm|pip|install)\b[^.]*\b[a-z0-9]+(-[a-z0-9]+)+\b/i,
 ];
