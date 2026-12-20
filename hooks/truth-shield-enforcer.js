@@ -319,7 +319,8 @@ const STRONG_SIGNALS = [
 const FACT_VERBS = /\b(introduced|added|released|deprecated|removed|dropped|defaults? to|returns?|requires?|supports?|ships? with|costs?|charges?|allows?|became|is defined|was defined|receives?|accepts?|replaced|stopped|limits?|uses?|used|created|published|showed|shares?|runs?|replays?|deletes?|prevents?|guarantees?|stores?|was invented|was founded|is owned|acquired)\b/i;
 // A product, company or standard: a capitalised word after the first word, or a capitalised
 // first word that is not a generic sentence opener.
-const NAMED_MID = /\s(?!I\b)[A-Z][A-Za-z0-9.+#-]*[a-z0-9]/;
+// React, Node.js, or an acronym of 3+ capitals (HTTP, SQL); 2-letter ones (PC, AI) are too generic.
+const NAMED_MID = /\s(?!I\b)(?:[A-Z][A-Za-z0-9.+#-]*[a-z0-9]|[A-Z]{3,}[A-Za-z0-9.+#-]*)/;
 const GENERIC_FIRST = /^(The|This|That|These|Those|It|Its|A|An|There|All|Some|We|You|He|She|They|Our|Your|Their|Here|Then|So|But|And|Now|Once|When|If|After|Before|Also|One|Each|Every|Most|Many|No|Not|Both|Either|Neither)\b/;
 const NAMED_FIRST = /^[A-Z][A-Za-z0-9.+#-]*/;
 const CAMEL_CASE = /\b[a-z]+[A-Z][A-Za-z0-9]*\b/; // code identifiers: useState, readFileSync

@@ -513,6 +513,14 @@ test('a plan that mentions "that server" stays a plan', () => {
   assert(!isCheckableClaim('I cannot reach that server from here, because it only accepts connections from your PC.'));
 });
 
+test('all-uppercase standards count as named subjects', () => {
+  assert(isCheckableClaim('The HTTP protocol requires a separate TCP connection for every request and cannot reuse connections.'));
+});
+
+test('a two-letter acronym like PC is too generic to make a claim', () => {
+  assert(!isCheckableClaim('A PC session can run the check for you.'));
+});
+
 test('non-strings are not checkable', () => {
   assert(!isCheckableClaim(null));
   assert(!isCheckableClaim(42));
