@@ -444,6 +444,12 @@ test('WebFetch counts as verification', () => {
   try { assert(didVerifyInTranscript(t.file), 'WebFetch should count'); } finally { t.done(); }
 });
 
+test('text inside a tool result does not count as verification', () => {
+  const tResultText = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: text }] } });
+  const t = writeTranscript([tUser('question'), tTool('Bash'), tResultText('TODO: use WebSearch later; no sources checked yet.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'a tool result that mentions WebSearch is not a WebSearch'); } finally { t.done(); }
+});
+
 test('no tool use after the prompt is not verified', () => {
   const t = writeTranscript([tUser('question')]);
   try { assert(!didVerifyInTranscript(t.file)); } finally { t.done(); }

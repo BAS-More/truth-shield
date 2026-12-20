@@ -231,6 +231,10 @@ function didVerifyInTranscript(transcriptPath) {
     if (lastUserIdx < 0) return false;
 
     for (let i = lastUserIdx + 1; i < lines.length; i++) {
+      // Only the assistant's own records count: a tool's output can mention any word.
+      let entry;
+      try { entry = JSON.parse(lines[i]); } catch { continue; }
+      if (entry.type === 'user' || isToolResultEntry(entry)) continue;
       if (VERIFICATION_PATTERNS.some(p => lines[i].includes(p))) return true;
     }
     return false;

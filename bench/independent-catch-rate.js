@@ -107,12 +107,19 @@ function run([id, shouldBlock, question, response, extra = []]) {
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000 });
   fs.rmSync(dir, { recursive: true, force: true });
   try { fs.unlinkSync(LOCK); } catch {}
+  const failed = Boolean(r.error) || r.status !== 0 || Boolean(r.signal);
   const blocked = /"decision"\s*:\s*"block"/.test(r.stdout || '');
-  return { id, shouldBlock, blocked };
+  return { id, shouldBlock, blocked, failed };
 }
 
 function report(label, set) {
-  const results = set.map(run);
+  const all = set.map(run);
+  const failedRuns = all.filter((r) => r.failed);
+  if (failedRuns.length) {
+    console.log(`== ${label}: ${failedRuns.length} hook run(s) failed (${failedRuns.map((r) => r.id).join(', ')}); not scored`);
+    process.exitCode = 1;
+  }
+  const results = all.filter((r) => !r.failed);
   const tp = results.filter((r) => r.shouldBlock && r.blocked);
   const fn = results.filter((r) => r.shouldBlock && !r.blocked);
   const fp = results.filter((r) => !r.shouldBlock && r.blocked);
