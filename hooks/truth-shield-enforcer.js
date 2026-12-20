@@ -218,6 +218,28 @@ function usedLocalEvidenceTool(entry) {
   return Array.isArray(content) && content.some((c) => c && c.type === 'tool_use' && LOCAL_EVIDENCE_TOOLS.has(c.name));
 }
 
+// Transcript evidence is read from the record's structure, never from words in prose:
+// a tool_use whose name is a verification or local-evidence tool, a Skill call for
+// truth-shield, or a truth-shield report marker in the assistant's own text.
+const VERIFY_TOOL_NAMES = ['fact_query', 'fact_set', 'fact_invalidate', 'verify_claim', 'recall_semantic',
+  'recall_by_category', 'knowledge-graph', 'context7', 'graphiti', 'WebSearch', 'WebFetch'];
+const REPORT_MARKERS = ['Truth Shield Report', '[shield:', '[VERIFIED', '[CONTRADICTED', '[UNVERIFIED',
+  '[CONFLICTED', 'Claims checked:'];
+function entryShowsVerification(entry) {
+  const content = entry && entry.message && entry.message.content;
+  if (typeof content === 'string') return REPORT_MARKERS.some((m) => content.includes(m));
+  if (!Array.isArray(content)) return false;
+  return content.some((c) => {
+    if (!c) return false;
+    if (c.type === 'tool_use' && typeof c.name === 'string') {
+      if (LOCAL_EVIDENCE_TOOLS.has(c.name)) return true;
+      if (VERIFY_TOOL_NAMES.some((n) => c.name.includes(n))) return true;
+      return c.name === 'Skill' && safeStringify(c.input).includes('truth-shield');
+    }
+    return c.type === 'text' && typeof c.text === 'string' && REPORT_MARKERS.some((m) => c.text.includes(m));
+  });
+}
+
 function didVerifyInTranscript(transcriptPath) {
   try {
     const stat = fs.statSync(transcriptPath);
@@ -244,8 +266,7 @@ function didVerifyInTranscript(transcriptPath) {
       let entry;
       try { entry = JSON.parse(lines[i]); } catch { continue; }
       if (entry.type === 'user' || isToolResultEntry(entry)) continue;
-      if (usedLocalEvidenceTool(entry)) return true;
-      if (VERIFICATION_PATTERNS.some(p => lines[i].includes(p))) return true;
+      if (entryShowsVerification(entry)) return true;
     }
     return false;
   } catch {
@@ -312,7 +333,7 @@ const STRONG_SIGNALS = [
   /\b(version|v|SDK|ES|RFC|Node|Node\.js|Python|PostgreSQL|Postgres|React|Next\.js|TypeScript|Vite|Git|Express|Expo|Ubuntu|MariaDB|Java|Go|Rust|PHP|Ruby)\s?\d+/i,
   /\b(January|February|March|April|May|June|July|August|September|October|November|December)\b/,
   /\b(port|status|code|returns?)\s+\d{2,}/i,                // port 3000, returns 200
-  /(?<!\b(?:request|PR|issue|step|option|item|number|#)\s?)\b\d[\d,]*\s+[a-z]{2,}s\b/i, // 17 moons, 3 regions
+  /(?<!\b(?:request|PR|issue|step|option|item|number|#)\s?)\b\d[\d,]*\s+(?!(?:of|and|the|to|in|or|for|as|at|on|is|are|was|were|by|with|from)\b)[a-z]{3,}\b/i, // 1 moon, 17 moons
   /\b[\w$]+(\.[\w$]+)*\.\w+\(\)/,                           // list.sort(), app.listen()
   /\b[a-z0-9]+(-[a-z0-9]+)+\b[^.]*\b(package|library|module|npm|pip|install)\b|\b(package|library|module|npm|pip|install)\b[^.]*\b[a-z0-9]+(-[a-z0-9]+)+\b/i,
 ];
@@ -352,9 +373,8 @@ function isCheckableClaim(sentence) {
   const strong = STRONG_SIGNALS.some((re) => re.test(s));
   if (strong) return true;
   if (NON_CLAIM_OPENERS.test(s)) {
-    // "I've confirmed that React uses ..." : judge the payload after "that" or a colon,
-    // when it starts with a capitalised name.
-    const payload = s.match(/(?:\bthat|:)\s+([A-Z].{15,})$/);
+    // "I've confirmed that React uses ..." : judge the payload after "that" or a colon.
+    const payload = s.match(/(?:\bthat|:)\s+(.{15,})$/);
     return payload ? weakClaim(payload[1]) : false;
   }
   return weakClaim(s);
@@ -555,7 +575,12 @@ async function isMiniCheckAvailable() {
 
 // ─── Hook-level MiniCheck verification ────────────────────────────────
 
+// TRUTH_SHIELD_OFFLINE=1 (tests and the bench only) skips both external verifiers, so results
+// do not depend on whether MiniCheck or 9Router happen to be reachable. Unset in normal use.
+const OFFLINE = process.env.TRUTH_SHIELD_OFFLINE === '1';
+
 async function verifyWithMiniCheck(claims) {
+  if (OFFLINE) return { available: false, results: [] };
   // Quick availability check first
   const available = await isMiniCheckAvailable();
   if (!available) {
@@ -599,6 +624,7 @@ async function verifyWithMiniCheck(claims) {
 // ─── Hook-level multi-model cross-check ───────────────────────────────
 
 async function verifyWithMultiModel(claims) {
+  if (OFFLINE) return { available: false, results: [] };
   const claimList = claims.map((c, i) => `${i + 1}. ${c}`).join('\n');
 
   const res = await httpPost(NROUTER_URL, {

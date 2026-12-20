@@ -401,8 +401,7 @@ test('non-string or missing fields give empty text', () => {
 });
 
 test('end to end: blocks an unverified claim sent as last_assistant_message', () => {
-  const lock = path.join(os.tmpdir(), '.truth-shield-lock.json');
-  try { fs.unlinkSync(lock); } catch {}
+  // Private temp dir: the child's anti-loop lock never touches a live session's lock.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-'));
   const transcript = path.join(dir, 't.jsonl');
   fs.writeFileSync(transcript, JSON.stringify({ type: 'user', message: { role: 'user', content: 'When were React hooks introduced?' } }) + '\n');
@@ -411,8 +410,8 @@ test('end to end: blocks an unverified claim sent as last_assistant_message', ()
     hook_event_name: 'Stop', stop_hook_active: false,
     last_assistant_message: 'React hooks were introduced in React 16.0 and completely replaced class components. The useEffect hook runs before the first render, making it ideal for data fetching.'
   };
-  const r = spawnSync(process.execPath, [path.join(__dirname, 'truth-shield-enforcer.js')], { input: JSON.stringify(input), encoding: 'utf8', timeout: 20000 });
-  try { fs.unlinkSync(lock); } catch {}
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, TRUTH_SHIELD_OFFLINE: '1' };
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'truth-shield-enforcer.js')], { input: JSON.stringify(input), encoding: 'utf8', timeout: 20000, env });
   fs.rmSync(dir, { recursive: true, force: true });
   assert(r.stdout.includes('"decision":"block"'), 'expected a block decision, got: ' + JSON.stringify(r.stdout));
 });
@@ -461,6 +460,20 @@ test('the word "Read" in the assistant\'s text is not a Read tool call', () => {
   const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
   const t = writeTranscript([tUser('question'), tText('Read the log first, then Grep for errors and Bash it.')]);
   try { assert(!didVerifyInTranscript(t.file), 'plain text naming a tool is not a tool call'); } finally { t.done(); }
+});
+
+test('naming a verification tool in prose is not a verification', () => {
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t = writeTranscript([tUser('question'), tText('I have not used WebFetch or WebSearch for this.')]);
+  try { assert(!didVerifyInTranscript(t.file), 'prose naming WebFetch is not a WebFetch call'); } finally { t.done(); }
+});
+
+test('an MCP fact tool and a truth-shield report marker still count', () => {
+  const t1 = writeTranscript([tUser('q'), tTool('mcp__memory__fact_query'), tResult()]);
+  try { assert(didVerifyInTranscript(t1.file), 'fact_query tool should count'); } finally { t1.done(); }
+  const tText = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+  const t2 = writeTranscript([tUser('q'), tText('Truth Shield Report\nClaims checked: 2')]);
+  try { assert(didVerifyInTranscript(t2.file), 'report marker should count'); } finally { t2.done(); }
 });
 
 test('no tool use after the prompt is not verified', () => {
@@ -524,6 +537,14 @@ test('a two-letter acronym like PC is too generic to make a claim', () => {
 test('a count of things is checkable even outside the unit list', () => {
   assert(isCheckableClaim('The Earth has 17 moons orbiting it, all of which are visible without a telescope.'));
   assert(!isCheckableClaim('Should I mark pull request 3 as ready for review?'));
+});
+
+test('a singular count is checkable too', () => {
+  assert(isCheckableClaim('Mars has 1 moon orbiting it, visible from the surface throughout the night.'));
+});
+
+test('a lower-case payload after an opener is still judged', () => {
+  assert(isCheckableClaim("I've confirmed that the HTTP protocol requires a separate TCP connection for every request."));
 });
 
 test('non-strings are not checkable', () => {

@@ -16,7 +16,6 @@ const os = require('os');
 const path = require('path');
 
 const HOOK = path.join(__dirname, '..', 'hooks', 'truth-shield-enforcer.js');
-const LOCK = path.join(os.tmpdir(), '.truth-shield-lock.json');
 
 const user = (text) => ({ type: 'user', message: { role: 'user', content: text } });
 const toolUse = (name, input) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_' + Math.random().toString(36).slice(2), name, input }] } });
@@ -98,15 +97,17 @@ const HELDOUT = [
 ];
 
 function run([id, shouldBlock, question, response, extra = []]) {
-  try { fs.unlinkSync(LOCK); } catch {}
+  // Private temp dir per run: the hook's anti-loop lock lives there, never in a live session's.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-ind-'));
   const transcript = path.join(dir, 'session.jsonl');
   const lines = [user(question), ...extra];
   fs.writeFileSync(transcript, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
   const input = { session_id: `ind-${id}-${process.pid}`, transcript_path: transcript, cwd: dir, permission_mode: 'default', hook_event_name: 'Stop', stop_hook_active: false, last_assistant_message: response };
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000 });
+  // TRUTH_SHIELD_OFFLINE: measure the classifier and verification detection, not whichever
+  // external verifier happens to be reachable.
+  const env = { ...process.env, TMPDIR: dir, TMP: dir, TEMP: dir, TRUTH_SHIELD_OFFLINE: '1' };
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify(input), encoding: 'utf8', timeout: 30000, env });
   fs.rmSync(dir, { recursive: true, force: true });
-  try { fs.unlinkSync(LOCK); } catch {}
   const failed = Boolean(r.error) || r.status !== 0 || Boolean(r.signal);
   const blocked = /"decision"\s*:\s*"block"/.test(r.stdout || '');
   return { id, shouldBlock, blocked, failed };
